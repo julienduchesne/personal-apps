@@ -589,6 +589,14 @@ test("shows solfège prompts and turns notes green when microphone audio matches
   await expect(page.getByText("Play · Ré (D4)", { exact: true })).toBeVisible();
   await play(146.8324);
   await expect(page.getByText("Play · Sol (G4)", { exact: true })).toBeVisible();
+  const noteNames = page.getByRole("checkbox", { name: "Show note names" });
+  await noteNames.uncheck();
+  await expect(page.getByText("Play the highlighted note.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Play · Sol (G4)", { exact: true })).toHaveCount(0);
+  await expect(current.locator('[data-note="demo-0-3"]')).toHaveAttribute("data-status", "current");
+  await noteNames.check();
+  await expect(page.getByText("Play · Sol (G4)", { exact: true })).toBeVisible();
+  await noteNames.uncheck();
   for (const [index, frequency] of [195.9977, 246.9417, 329.6276, 246.9417, 195.9977].entries()) {
     await play(frequency);
     await expect(page.getByText(`${index + 4} of 16 notes played`)).toBeVisible();
@@ -597,6 +605,9 @@ test("shows solfège prompts and turns notes green when microphone audio matches
   await expect(preview).toHaveCount(0);
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect(page.getByText("Play at your own pace")).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Practice Open String Study", exact: true }).click();
+  await expect(noteNames).not.toBeChecked();
 });
 
 test("recognizes a quick quieter note while the first string is still ringing", async ({ page }) => {
@@ -695,7 +706,8 @@ test("generates a playable random exercise for open strings and fret 18", async 
           const oscillator = audio.createOscillator();
           const gain = audio.createGain();
           oscillator.frequency.value = (event as CustomEvent<number>).detail;
-          gain.gain.value = 0.12;
+          gain.gain.setValueAtTime(0.045, audio.currentTime);
+          gain.gain.linearRampToValueAtTime(0.12, audio.currentTime + 0.23);
           oscillator.connect(gain).connect(destination);
           oscillator.start();
           oscillator.stop(audio.currentTime + 0.25);
@@ -727,6 +739,10 @@ test("generates a playable random exercise for open strings and fret 18", async 
   await expect(page.getByText("Play · Si♭ (B♭6)", { exact: true })).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("sightstring-test-play-note", { detail: 932.328 })));
   await expect(page.getByText("1 of 40 notes played")).toBeVisible();
+  await expect(page.getByRole("timer")).toHaveText(/^0\.[4-9] s$/);
+  await expect(page.getByText("1 of 40 notes played")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("sightstring-test-play-note", { detail: 932.328 })));
+  await expect(page.getByText("2 of 40 notes played")).toBeVisible();
   await page.getByRole("button", { name: "New exercise" }).click();
   await expect(page.getByText("0 of 40 notes played")).toBeVisible();
   await page.getByRole("button", { name: "Save exercise" }).click();

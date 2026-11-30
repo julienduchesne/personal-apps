@@ -5,6 +5,7 @@ interface Pluck {
   time: number;
   midi: number;
   amplitude: number;
+  envelope?: (age: number) => number;
 }
 
 function play(plucks: Pluck[], expected: number[], simultaneous = false) {
@@ -20,11 +21,11 @@ function play(plucks: Pluck[], expected: number[], simultaneous = false) {
         const age = t - pluck.time;
         if (age < 0) return mix;
         const phase = 2 * Math.PI * 440 * 2 ** ((pluck.midi - 69) / 12) * age;
-        return mix + pluck.amplitude * Math.min(1, age / 0.002) * Math.exp(-2 * age)
+        return mix + pluck.amplitude * Math.min(1, age / 0.002) * Math.exp(-2 * age) * (pluck.envelope?.(age) ?? 1)
           * (Math.sin(phase) + 0.35 * Math.sin(2 * phase + 0.35) + 0.15 * Math.sin(3 * phase - 0.2));
       }, 0);
     }
-    const midi = detector.detect(samples, simultaneous ? remaining : remaining.slice(0, 1));
+    const midi = detector.detect(samples, simultaneous ? remaining : remaining.slice(0, 1), time * 1000);
     if (midi !== undefined) {
       detected.push({ midi, time });
       remaining.splice(remaining.indexOf(midi), 1);
@@ -46,6 +47,15 @@ describe("listening detector", () => {
   it("waits for a fresh pluck instead of counting a ringing pitch twice", () => {
     expect(play([lowE], [40, 40]).map(({ midi }) => midi)).toEqual([40]);
     expect(play([lowE, a], [40, 45, 40]).map(({ midi }) => midi)).toEqual([40, 45]);
+  });
+
+  it("ignores a swell in a ringing string but accepts a new attack at the same pitch", () => {
+    const swelling = { ...lowE, envelope: (age: number) => 0.45 + 0.55 * Math.sin(Math.PI * age / 0.28) ** 2 };
+    expect(play([swelling], [40, 40]).map(({ midi }) => midi)).toEqual([40]);
+    const repluck = { ...lowE, time: 0.17, amplitude: 0.18 };
+    const detected = play([lowE, repluck], [40, 40, 40]);
+    expect(detected.map(({ midi }) => midi)).toEqual([40, 40]);
+    expect(detected[1].time).toBeGreaterThan(repluck.time);
   });
 
   it("waits for the expected pitch when a different string is plucked", () => {

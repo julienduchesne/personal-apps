@@ -54,11 +54,12 @@ export function createListeningDetector(sampleRate: number) {
   const work = [new Float32Array(samples.length), new Float32Array(samples.length)];
   const window = samples.subarray(samples.length - size);
   const envelope = Float32Array.from({ length: size }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / size));
-  const ringing = new Map<number, Pitch & { level: number; replucked: boolean }>();
+  const ringing = new Map<number, Pitch & { level: number; playedAt: number; attackUntil: number; quietSince?: number }>();
+  const earlierWindow = samples.subarray(samples.length - size * 2, samples.length - size);
   let previous: number | undefined;
   let stable = 0;
 
-  function levelOf(period: number) {
+  function levelOf(period: number, segment = window) {
     const angle = 2 * Math.PI / period;
     const sine = Math.sin(angle);
     const cosine = Math.cos(angle);
@@ -67,7 +68,7 @@ export function createListeningDetector(sampleRate: number) {
     let phaseCos = 1;
     let phaseSin = 0;
     for (let i = 0; i < size; i++) {
-      const value = window[i] * envelope[i];
+      const value = segment[i] * envelope[i];
       a += value * phaseCos;
       b += value * phaseSin;
       const nextCos = phaseCos * cosine - phaseSin * sine;
@@ -94,7 +95,7 @@ export function createListeningDetector(sampleRate: number) {
     return source.subarray(source.length - size);
   }
 
-  function detect(input: Float32Array, expected: readonly number[]) {
+  function detect(input: Float32Array, expected: readonly number[], now: number) {
     if (!expected.length) return;
     for (let i = 0; i < samples.length; i++) {
       let sum = 0;
@@ -105,15 +106,28 @@ export function createListeningDetector(sampleRate: number) {
     for (const [midi, voice] of ringing) {
       const level = levelOf(voice.period);
       if (level < 0.002) {
-        ringing.delete(midi);
-        continue;
+        voice.quietSince ??= now;
+        if (now - voice.quietSince >= 55) {
+          ringing.delete(midi);
+          continue;
+        }
+      } else {
+        voice.quietSince = undefined;
       }
-      if (level > Math.max(voice.level * 1.32, voice.level + 0.004)) voice.replucked = true;
+      if (expected.includes(midi) && now - voice.playedAt >= 40) {
+        // A ringing string can swell or beat. Require a new change in its waveform.
+        const transient = levelOf(voice.period, isolate([voice]));
+        const earlier = work[0].subarray(samples.length - size * 2, samples.length - size);
+        const previousTransient = levelOf(voice.period, earlier);
+        const relativeFloor = Math.max(0.025, 0.12 * voice.period * 82 / rate);
+        if (transient >= Math.max(0.003, level * relativeFloor, previousTransient * 2.2)
+          && level >= levelOf(voice.period, earlierWindow) * 1.06) voice.attackUntil = now + 65;
+      }
       voice.level = Math.max(level, voice.level * 0.84);
     }
 
     const expectedPluck = (pitch: Pitch | null): pitch is Pitch =>
-      !!pitch && expected.includes(pitch.midi) && (ringing.get(pitch.midi)?.replucked ?? true);
+      !!pitch && expected.includes(pitch.midi) && now <= (ringing.get(pitch.midi)?.attackUntil ?? Infinity);
     const raw = volume >= 0.0018 ? estimate(window) : null;
     let pitch = expectedPluck(raw) ? raw : null;
     if (!pitch && volume >= 0.0018) {
@@ -152,7 +166,7 @@ export function createListeningDetector(sampleRate: number) {
     stable = pitch?.midi === previous ? stable + 1 : 1;
     previous = pitch?.midi;
     if (pitch && stable >= 2) {
-      ringing.set(pitch.midi, { ...pitch, level: levelOf(pitch.period), replucked: false });
+      ringing.set(pitch.midi, { ...pitch, level: levelOf(pitch.period), playedAt: now, attackUntil: -Infinity });
       previous = undefined;
       stable = 0;
       return pitch.midi;
@@ -203,7 +217,7 @@ export async function listen(
       if (now - checkedAt < 15) return;
       checkedAt = now;
       analyser.getFloatTimeDomainData(samples);
-      const midi = detector.detect(samples, expectedPitches());
+      const midi = detector.detect(samples, expectedPitches(), now);
       if (midi !== undefined) onPitch(midi);
     };
     frame = requestAnimationFrame(process);

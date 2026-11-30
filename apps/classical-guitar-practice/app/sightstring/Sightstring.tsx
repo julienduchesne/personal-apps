@@ -146,11 +146,13 @@ function LoadingStatus({ children }: { children: string }) {
   </p>;
 }
 
-function Practice({ score, onBack, onGenerate, onSave }: {
+function Practice({ score, onBack, onGenerate, onSave, showNoteNames, onShowNoteNames }: {
   score: Score;
   onBack: () => void;
   onGenerate?: () => void;
   onSave?: (title: string) => Promise<void>;
+  showNoteNames: boolean;
+  onShowNoteNames: (show: boolean) => void;
 }) {
   const [track, setTrack] = useState(1);
   const [showFingering, setShowFingering] = useState(false);
@@ -220,12 +222,16 @@ function Practice({ score, onBack, onGenerate, onSave }: {
         <input type="checkbox" checked={showFingering} onChange={(event) => setShowFingering(event.target.checked)} />
         Show fingering
       </label>
+      {mode === "guitar" && <label className={styles.checkbox}>
+        <input type="checkbox" checked={showNoteNames} onChange={(event) => onShowNoteNames(event.target.checked)} />
+        Show note names
+      </label>}
     </div>
     {hasPhoto && scoreView === "notation" && <p className={styles.location}>Use the photo to check any missing markings.</p>}
     {showFingering && <p className={styles.location}>Fretting fingers are suggested where none were set. 0 means open string.</p>}
     {mode !== "guitar" && <p className={styles.location}>Say one note name at a time, including any sharp or flat. Your browser may use an online speech recognition service.</p>}
     <PracticeTrack key={`${selected}-${mode}`} mode={mode} score={score} track={selected}
-      showPhoto={scoreView === "photo"} showFingering={showFingering} />
+      showPhoto={scoreView === "photo"} showFingering={showFingering} showNoteNames={showNoteNames} />
   </>;
 }
 
@@ -253,8 +259,8 @@ function bestTimes(attempts: PracticeAttempt[]) {
     .slice(0, leaderboardSize);
 }
 
-function PracticeTrack({ score, track, mode, showPhoto, showFingering }: {
-  score: Score; track: number; mode: PracticeMode; showPhoto: boolean; showFingering: boolean;
+function PracticeTrack({ score, track, mode, showPhoto, showFingering, showNoteNames }: {
+  score: Score; track: number; mode: PracticeMode; showPhoto: boolean; showFingering: boolean; showNoteNames: boolean;
 }) {
   const events = useMemo(() => scoreEvents(score, track), [score, track]);
   const fingers = useMemo(() => showFingering ? suggestFingerings(score, track) : undefined, [score, showFingering, track]);
@@ -387,7 +393,11 @@ function PracticeTrack({ score, track, mode, showPhoto, showFingering }: {
         });
         return;
       }
-      await listen((midi) => acceptNote((note) => soundingMidi(note, score.key) === midi), () => {
+      await listen((midi) => {
+        const { index, correct } = latest.current;
+        const note = events[index]?.notes.find((head) => !correct.has(head.id) && soundingMidi(head, score.key) === midi);
+        if (note) acceptNote((head) => head.id === note.id);
+      }, () => {
         const { index, correct } = latest.current;
         return events[index]?.notes.filter((note) => !correct.has(note.id)).map((note) => soundingMidi(note, score.key)) ?? [];
       }, controller.signal, () => {
@@ -408,6 +418,8 @@ function PracticeTrack({ score, track, mode, showPhoto, showFingering }: {
   const highlighted = playbackIndex === null ? (mode === "guitar" ? remaining : remaining.slice(0, 1)) : shownEvent?.notes ?? [];
   const paired = event?.notes.some((note) => note.voice === "bass");
   const prompt = remaining.length <= 1 ? "Play" : paired ? "Play together" : "Pick each note separately";
+  const hiddenPrompt = remaining.length <= 1 ? "Play the highlighted note." : paired ? "Play the highlighted notes together."
+    : "Pick each highlighted note separately.";
   return <>
     <header className={styles.heading}>
       <h1>{score.title}</h1>
@@ -462,7 +474,7 @@ function PracticeTrack({ score, track, mode, showPhoto, showFingering }: {
         <p>{playbackIndex !== null ? null : !event ? latestAttempt && `Time: ${formatDuration(latestAttempt.durationMs)}`
           : mode !== "guitar" ? (state === "listening" && speechMiss ? "Try that note again." : "Say the highlighted note.")
           : state === "listening"
-          ? `${prompt} · ${remaining.map((note) => practiceNoteName(note, score.key)).join(", ")}`
+          ? (showNoteNames ? `${prompt} · ${remaining.map((note) => practiceNoteName(note, score.key)).join(", ")}` : hiddenPrompt)
           : paired ? "Use standard tuning and pluck both notes together." : "Use standard tuning and pluck one note at a time."}</p>
         {error && <p role="alert">{error}</p>}
       </div>
@@ -731,12 +743,14 @@ const scoreSortOptions = [
 ] as const;
 type ScoreSort = typeof scoreSortOptions[number][0];
 const titleOrder = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+const noteNamesPreference = "sightstring.showNoteNames";
 
 function searchableTitle(title: string) {
   return title.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase();
 }
 
 export function Sightstring() {
+  const [showNoteNames, setShowNoteNames] = useState(true);
   const [scores, setScores] = useState<Score[]>([]);
   const [loadingScores, setLoadingScores] = useState(true);
   const [search, setSearch] = useState("");
@@ -768,6 +782,8 @@ export function Sightstring() {
   }, [scores, search, sort]);
 
   useEffect(() => {
+    try { setShowNoteNames(window.localStorage.getItem(noteNamesPreference) !== "false"); }
+    catch { /* The preference is still usable for this visit. */ }
     if (started.current) return;
     started.current = true;
     async function loadLibrary() {
@@ -800,6 +816,11 @@ export function Sightstring() {
   }, []);
 
   function back() { setScreen({ name: "library" }); }
+  function changeNoteNames(show: boolean) {
+    setShowNoteNames(show);
+    try { window.localStorage.setItem(noteNamesPreference, String(show)); }
+    catch { /* The preference is still usable for this visit. */ }
+  }
   function random() { setScreen({ name: "random" }); }
   function generate() { setScreen({ name: "practice", score: generateRandomExercise(randomSettings), random: true }); }
 
@@ -826,6 +847,7 @@ export function Sightstring() {
   const canSaveExercise = screen.name === "practice" && screen.random && !scores.some(({ id }) => id === screen.score.id);
   return <div className={styles.sightstring}>
     {screen.name === "practice" ? <Practice key={screen.score.id} score={screen.score}
+      showNoteNames={showNoteNames} onShowNoteNames={changeNoteNames}
       onBack={canSaveExercise ? random : back} onGenerate={screen.random ? generate : undefined}
       onSave={canSaveExercise ? async (title) => {
         const saved = await addToLibrary({ ...screen.score, title });
